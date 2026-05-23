@@ -1,0 +1,67 @@
+# ============================================================
+#  AI Smart Code Reviewer — GitHub Actions CI/CD
+# ============================================================
+# Runs on every push / PR to main:
+#   1. Lint with ruff
+#   2. Run pytest tests
+# ============================================================
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  test:
+    name: Lint & Test (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd "mongosh --eval \"db.adminCommand('ping')\""
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    env:
+      # Use a dummy key so config validation passes in CI
+      GROQ_API_KEY: "ci-placeholder-key"
+      MONGODB_URI: "mongodb://localhost:27017"
+      MONGODB_DB_NAME: "code_reviewer_test"
+      JWT_SECRET_KEY: "ci-test-secret-key-at-least-32-characters-long"
+      BACKEND_URL: "http://127.0.0.1:8000"
+      FRONTEND_ORIGINS: "http://localhost:8501"
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install ruff
+
+      - name: Lint with ruff
+        run: ruff check . --select E,F,W --ignore E501
+
+      - name: Run tests
+        run: pytest tests/ -v --tb=short

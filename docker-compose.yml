@@ -1,0 +1,88 @@
+# ============================================================
+#  AI Smart Code Reviewer — docker-compose.yml
+#  Spins up: MongoDB, FastAPI backend, Streamlit frontend
+# ============================================================
+
+version: "3.9"
+
+services:
+
+  # ── MongoDB ─────────────────────────────────────────────────
+  mongodb:
+    image: mongo:7.0
+    container_name: ai_reviewer_mongodb
+    restart: unless-stopped
+    environment:
+      MONGO_INITDB_DATABASE: code_reviewer
+    volumes:
+      - mongo-data:/data/db
+    ports:
+      - "27017:27017"
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+    networks:
+      - ai_reviewer_net
+
+  # ── FastAPI Backend ──────────────────────────────────────────
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: ai_reviewer_backend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Override localhost URLs so backend can reach MongoDB container
+      MONGODB_URI: mongodb://mongodb:27017
+      BACKEND_HOST: "0.0.0.0"
+      BACKEND_PORT: "8000"
+      FRONTEND_ORIGINS: "http://localhost:8501,http://frontend:8501"
+    ports:
+      - "8000:8000"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c",
+             "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    networks:
+      - ai_reviewer_net
+
+  # ── Streamlit Frontend ───────────────────────────────────────
+  frontend:
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+    container_name: ai_reviewer_frontend
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      # Point frontend at the backend container
+      BACKEND_URL: http://backend:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks:
+      - ai_reviewer_net
+
+# ── Volumes ──────────────────────────────────────────────────
+volumes:
+  mongo-data:
+    driver: local
+
+# ── Networks ─────────────────────────────────────────────────
+networks:
+  ai_reviewer_net:
+    driver: bridge

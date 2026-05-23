@@ -1,0 +1,54 @@
+# ─────────────────────────────────────────────
+#  .dockerignore — files excluded from Docker
+#  build context (keeps images lean & secure)
+# ─────────────────────────────────────────────
+
+# Secrets — NEVER bake into image
+.env
+*.env
+!.env.example
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Python cache
+__pycache__/
+*.py[cod]
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+
+# Test artifacts
+.pytest_cache/
+.coverage
+htmlcov/
+tests/
+
+# IDE / editor
+.idea/
+.vscode/
+*.swp
+*~
+.DS_Store
+
+# Version control
+.git/
+.gitignore
+
+# Docker files themselves (already in context root)
+Dockerfile*
+docker-compose*.yml
+
+# Logs
+*.log
+logs/
+
+# Misc
+*.bak
+*.tmp
+README.md
