@@ -4,6 +4,7 @@ Review Service — Business logic for creating and fetching code reviews.
 Connects the AI service output to MongoDB storage.
 """
 
+import hashlib
 import logging
 from datetime import datetime
 from typing import Optional
@@ -17,6 +18,12 @@ from backend.services.ai_service import analyze_code
 logger = logging.getLogger(__name__)
 
 
+def _code_hash(code: str, language: str) -> str:
+    """Return a stable SHA-256 fingerprint of the code + language pair."""
+    raw = f"{language}::{code}".encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 async def create_review(
     code: str,
     language: str,
@@ -27,9 +34,9 @@ async def create_review(
 ) -> ReviewDocument:
     """
     Orchestrates the full review pipeline:
-    1. Call AI service to analyze the code
-    2. Store result in MongoDB linked to the user
-    3. Return the full ReviewDocument
+    1. Check if identical code+language was already reviewed (cache by hash)
+    2. If cached — reuse the stored AI result to ensure consistent ratings
+    3. Otherwise call AI service and store the result
 
     Args:
         code: Source code to review
@@ -39,18 +46,38 @@ async def create_review(
         source: "paste" | "upload" | "github"
         repo_url: GitHub repo URL for github-sourced reviews
     """
-    # Step 1: Get AI analysis from Groq
-    logger.info("Starting AI review for user %s (language: %s)", user_id, language)
-    result: AIReviewResult = await analyze_code(code, language)
-
-    # Step 2: Store in MongoDB
     db = get_database()
+    hash_key = _code_hash(code, language)
+
+    # ── Step 1: Check for a previously cached result for this exact code ──────
+    cached_doc = await db.reviews.find_one(
+        {"code_hash": hash_key},
+        sort=[("created_at", -1)],   # Use the most recent cached result
+    )
+
+    if cached_doc:
+        logger.info(
+            "Cache HIT for code_hash=%s — reusing stored AI result (no LLM call)",
+            hash_key[:12],
+        )
+        cached_result = AIReviewResult(**cached_doc["result"])
+    else:
+        # ── Step 2: Get fresh AI analysis from Groq ───────────────────────────
+        logger.info(
+            "Cache MISS for code_hash=%s — calling Groq (language: %s)",
+            hash_key[:12],
+            language,
+        )
+        cached_result = await analyze_code(code, language)
+
+    # ── Step 3: Always store a new review document for this user's history ────
     review_doc = {
         "user_id": user_id,                          # SECURITY: ownership stored on creation
         "filename": filename,
         "language": language,
         "code_snippet": code[:500],                   # Store preview only, not full code
-        "result": result.model_dump(),
+        "code_hash": hash_key,                        # For cache lookups on re-submission
+        "result": cached_result.model_dump(),
         "source": source,
         "repo_url": repo_url,
         "created_at": datetime.utcnow(),
@@ -67,7 +94,7 @@ async def create_review(
         filename=filename,
         language=language,
         code_snippet=code[:500],
-        result=result,
+        result=cached_result,
         source=source,
         repo_url=repo_url,
         created_at=review_doc["created_at"],

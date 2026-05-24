@@ -6,6 +6,7 @@ A modern, dark-themed dashboard for AI-powered code analysis.
 Run with: streamlit run frontend/app.py
 """
 
+import hashlib
 import os
 import time
 import requests
@@ -253,6 +254,23 @@ st.markdown("""
     ::-webkit-scrollbar-track { background: #0d1117; }
     ::-webkit-scrollbar-thumb { background: #30363d; border-radius: 3px; }
     ::-webkit-scrollbar-thumb:hover { background: #58a6ff; }
+
+    /* ── Success Popup Card ─────────────────────────── */
+    @keyframes popIn {
+        from { transform: scale(0.85); opacity: 0; }
+        to   { transform: scale(1);    opacity: 1; }
+    }
+    .success-popup-card {
+        background: linear-gradient(135deg, #1c2128 0%, #21262d 100%);
+        border: 2px solid #3fb950;
+        border-radius: 20px;
+        padding: 2.5rem 2rem 1.5rem 2rem;
+        text-align: center;
+        box-shadow: 0 16px 48px rgba(63, 185, 80, 0.25),
+                    0 0 0 1px rgba(63, 185, 80, 0.1);
+        animation: popIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+        margin: 1.5rem 0 0.5rem 0;
+    }
 </style>
 """, unsafe_allow_html=True)
 
@@ -269,12 +287,27 @@ def get_headers():
 
 def api_post(endpoint: str, json_data: dict = None, files=None, timeout: int = 60):
     """Make a POST request to the backend."""
+    # Auth endpoints return 401/409 as expected errors (wrong password, duplicate email)
+    # — do NOT treat them as session-expiry.
+    _AUTH_ENDPOINTS = ("/auth/login", "/auth/register")
+    is_auth_endpoint = any(endpoint.startswith(ep) for ep in _AUTH_ENDPOINTS)
+
     try:
         url = f"{BACKEND_URL}{endpoint}"
         if files:
             response = requests.post(url, headers=get_headers(), files=files, timeout=timeout)
         else:
             response = requests.post(url, headers=get_headers(), json=json_data, timeout=timeout)
+        # Auto-logout on expired / invalid token (happens when backend restarts)
+        # Skip this for auth endpoints — they use 401/403 for credential errors.
+        if not is_auth_endpoint and response.status_code in (401, 403):
+            st.session_state.clear()
+            st.warning("⚠️ Your session has expired. Please log in again.")
+            st.rerun()
+        # Rate limit message
+        if response.status_code == 429:
+            st.error("⏳ Too many requests — please wait a minute and try again.")
+            return None
         return response
     except requests.exceptions.ConnectionError:
         st.error("❌ Cannot connect to backend. Make sure the FastAPI server is running on port 8000.")
@@ -289,6 +322,10 @@ def api_get(endpoint: str, params: dict = None, timeout: int = 30):
     try:
         url = f"{BACKEND_URL}{endpoint}"
         response = requests.get(url, headers=get_headers(), params=params, timeout=timeout)
+        if response.status_code in (401, 403):
+            st.session_state.clear()
+            st.warning("⚠️ Your session has expired. Please log in again.")
+            st.rerun()
         return response
     except requests.exceptions.ConnectionError:
         st.error("❌ Cannot connect to backend.")
@@ -465,13 +502,22 @@ def page_login():
         with tab1:
             with st.form("login_form"):
                 st.markdown("### Welcome Back")
+
+                # ── Show error/success from previous submit ──────────────────
+                if st.session_state.get("login_error"):
+                    st.error(st.session_state.pop("login_error"))
+
                 email = st.text_input("Email", placeholder="you@example.com", key="login_email")
                 password = st.text_input("Password", type="password", placeholder="Your password", key="login_pass")
                 submitted = st.form_submit_button("Login →", use_container_width=True)
 
                 if submitted:
                     if not email or not password:
-                        st.error("Please fill in all fields.")
+                        st.session_state["login_error"] = "⚠️ Please fill in all fields."
+                        st.rerun()
+                    elif "@" not in email or "." not in email.split("@")[-1]:
+                        st.session_state["login_error"] = "⚠️ Please enter a valid email address (e.g. you@example.com)."
+                        st.rerun()
                     else:
                         with st.spinner("Logging in..."):
                             resp = api_post("/auth/login", {"email": email, "password": password})
@@ -481,12 +527,34 @@ def page_login():
                             st.session_state["user"] = data["user"]
                             st.session_state["page"] = "dashboard"
                             st.rerun()
+                        elif resp and resp.status_code == 401:
+                            st.session_state["login_error"] = "❌ Wrong email or password. Please try again."
+                            st.rerun()
+                        elif resp and resp.status_code == 422:
+                            st.session_state["login_error"] = "⚠️ Please enter a valid email address (e.g. you@example.com)."
+                            st.rerun()
+                        elif resp and resp.status_code == 429:
+                            st.session_state["login_error"] = "⏳ Too many login attempts. Please wait a minute and try again."
+                            st.rerun()
                         elif resp:
-                            st.error(resp.json().get("detail", "Login failed."))
+                            try:
+                                detail = resp.json().get("detail", "Login failed.")
+                                if isinstance(detail, list):
+                                    detail = "Please enter a valid email address."
+                            except Exception:
+                                detail = "Login failed. Please try again."
+                            st.session_state["login_error"] = f"❌ {detail}"
+                            st.rerun()
+                        # If resp is None, api_post() already displayed the connection/timeout error
 
         with tab2:
             with st.form("register_form"):
                 st.markdown("### Create Account")
+
+                # ── Show error/success from previous submit ──────────────────
+                if st.session_state.get("register_error"):
+                    st.error(st.session_state.pop("register_error"))
+
                 name = st.text_input("Full Name", placeholder="Your name", key="reg_name")
                 email = st.text_input("Email", placeholder="you@example.com", key="reg_email")
                 password = st.text_input("Password", type="password", placeholder="Min 8 characters", key="reg_pass")
@@ -494,9 +562,14 @@ def page_login():
 
                 if submitted:
                     if not name or not email or not password:
-                        st.error("Please fill in all fields.")
+                        st.session_state["register_error"] = "⚠️ Please fill in all fields."
+                        st.rerun()
+                    elif "@" not in email or "." not in email.split("@")[-1]:
+                        st.session_state["register_error"] = "⚠️ Please enter a valid email address (e.g. you@example.com)."
+                        st.rerun()
                     elif len(password) < 8:
-                        st.error("Password must be at least 8 characters.")
+                        st.session_state["register_error"] = "⚠️ Password must be at least 8 characters."
+                        st.rerun()
                     else:
                         with st.spinner("Creating your account..."):
                             resp = api_post("/auth/register", {"name": name, "email": email, "password": password})
@@ -508,8 +581,25 @@ def page_login():
                             st.success("Account created! Welcome! 🎉")
                             time.sleep(1)
                             st.rerun()
+                        elif resp and resp.status_code == 409:
+                            st.session_state["register_error"] = "❌ An account with this email already exists. Please log in instead."
+                            st.rerun()
+                        elif resp and resp.status_code == 422:
+                            st.session_state["register_error"] = "⚠️ Please enter a valid email address (e.g. you@example.com)."
+                            st.rerun()
+                        elif resp and resp.status_code == 429:
+                            st.session_state["register_error"] = "⏳ Too many attempts. Please wait a minute and try again."
+                            st.rerun()
                         elif resp:
-                            st.error(resp.json().get("detail", "Registration failed."))
+                            try:
+                                detail = resp.json().get("detail", "Registration failed.")
+                                if isinstance(detail, list):
+                                    detail = "Please check your details and try again."
+                            except Exception:
+                                detail = "Registration failed. Please try again."
+                            st.session_state["register_error"] = f"❌ {detail}"
+                            st.rerun()
+                        # If resp is None, api_post() already displayed the connection/timeout error
 
 
 def page_dashboard():
@@ -605,6 +695,23 @@ def page_code_review():
             help="Supported: Python (.py), JavaScript (.js), Java (.java), C++ (.cpp) — Max 1 MB"
         )
 
+        # ── Track which file has already been analyzed ─────────────────────────
+        # Build a unique key from filename + size so selecting a different file
+        # automatically resets the "already analyzed" state.
+        current_file_key = f"{uploaded.name}::{uploaded.size}" if uploaded else None
+        analyzed_file_key = st.session_state.get("upload_analyzed_key")
+
+        # If the user cleared the uploader or selected a NEW file, wipe old state
+        if current_file_key != analyzed_file_key:
+            st.session_state.pop("upload_analyzed_key", None)
+            # Also clear the previous result so old review doesn't linger
+            st.session_state.pop("last_review", None)
+
+        already_analyzed = (
+            uploaded is not None
+            and current_file_key == st.session_state.get("upload_analyzed_key")
+        )
+
         if uploaded:
             st.markdown(f"""
             <div class="card">
@@ -621,18 +728,33 @@ def page_code_review():
                 ext = uploaded.name.rsplit(".", 1)[-1] if "." in uploaded.name else "text"
                 st.code(content[:2000], language=ext)
 
-            if st.button("🚀 Analyze Code", key="btn_upload_analyze", use_container_width=True):
-                with st.spinner("🤖 AI is analyzing your code... This may take 10-30 seconds."):
-                    files = {"file": (uploaded.name, uploaded, "text/plain")}
-                    resp = api_post("/review/analyze/upload", files=files, timeout=120)
+            if already_analyzed:
+                # Show a disabled-style info banner instead of the button
+                st.markdown("""
+                <div style="
+                    background: rgba(88,166,255,0.08);
+                    border: 1px solid rgba(88,166,255,0.3);
+                    border-radius: 8px;
+                    padding: 0.6rem 1.2rem;
+                    color: #58a6ff;
+                    font-weight: 600;
+                    text-align: center;
+                ">✅ Already analyzed — select a new file to analyze again</div>
+                """, unsafe_allow_html=True)
+            else:
+                if st.button("🚀 Analyze Code", key="btn_upload_analyze", use_container_width=True):
+                    with st.spinner("🤖 AI is analyzing your code... This may take 10-30 seconds."):
+                        files = {"file": (uploaded.name, uploaded, "text/plain")}
+                        resp = api_post("/review/analyze/upload", files=files, timeout=120)
 
-                if resp and resp.status_code == 200:
-                    review_data = resp.json()
-                    st.session_state["last_review"] = review_data
-                    st.success("✅ Analysis complete!")
-                    st.balloons()
-                elif resp:
-                    st.error(f"Analysis failed: {resp.json().get('detail', 'Unknown error')}")
+                    if resp and resp.status_code == 200:
+                        review_data = resp.json()
+                        st.session_state["last_review"] = review_data
+                        st.session_state["upload_analyzed_key"] = current_file_key
+                        st.session_state["show_success_popup"] = True
+                        st.rerun()
+                    elif resp:
+                        st.error(f"Analysis failed: {resp.json().get('detail', 'Unknown error')}")
 
     # ── Tab 2: Paste Code ──────────────────────────────────────────────────────
     with tab_paste:
@@ -655,25 +777,90 @@ def page_code_review():
             key="paste_code_area",
         )
 
-        if st.button("🚀 Analyze Code", key="btn_paste_analyze", use_container_width=True):
-            if not code_input.strip():
-                st.warning("Please paste some code first.")
-            else:
-                with st.spinner("🤖 AI is analyzing your code... This may take 10-30 seconds."):
-                    payload = {
-                        "code": code_input,
-                        "language": language,
-                        "filename": filename or None,
-                    }
-                    resp = api_post("/review/analyze/paste", payload, timeout=120)
+        # ── Track which paste has already been analyzed ─────────────────────────
+        # Key = hash of (code + language) so changing either re-enables the button.
+        paste_key = hashlib.md5(f"{code_input}::{language}".encode()).hexdigest() if code_input.strip() else None
+        paste_already_analyzed = (
+            paste_key is not None
+            and paste_key == st.session_state.get("paste_analyzed_key")
+        )
+        # Reset if user changes the code or language
+        if paste_key != st.session_state.get("paste_analyzed_key"):
+            if "paste_analyzed_key" in st.session_state and paste_key != st.session_state["paste_analyzed_key"]:
+                pass  # will be overwritten on next successful analyze
 
-                if resp and resp.status_code == 200:
-                    review_data = resp.json()
-                    st.session_state["last_review"] = review_data
-                    st.success("✅ Analysis complete!")
-                    st.balloons()
-                elif resp:
-                    st.error(f"Analysis failed: {resp.json().get('detail', 'Unknown error')}")
+        if paste_already_analyzed:
+            st.markdown("""
+            <div style="
+                background: rgba(88,166,255,0.08);
+                border: 1px solid rgba(88,166,255,0.3);
+                border-radius: 8px;
+                padding: 0.6rem 1.2rem;
+                color: #58a6ff;
+                font-weight: 600;
+                text-align: center;
+            ">✅ Already analyzed — change the code or language to analyze again</div>
+            """, unsafe_allow_html=True)
+        else:
+            if st.button("🚀 Analyze Code", key="btn_paste_analyze", use_container_width=True):
+                if not code_input.strip():
+                    st.warning("Please paste some code first.")
+                else:
+                    with st.spinner("🤖 AI is analyzing your code... This may take 10-30 seconds."):
+                        payload = {
+                            "code": code_input,
+                            "language": language,
+                            "filename": filename or None,
+                        }
+                        resp = api_post("/review/analyze/paste", payload, timeout=120)
+
+                    if resp and resp.status_code == 200:
+                        review_data = resp.json()
+                        st.session_state["last_review"] = review_data
+                        st.session_state["paste_analyzed_key"] = paste_key
+                        st.session_state["show_success_popup"] = True
+                        st.rerun()
+                    elif resp:
+                        st.error(f"Analysis failed: {resp.json().get('detail', 'Unknown error')}")
+
+    # ── Centered Success Popup ────────────────────────────────────────────
+    if st.session_state.get("show_success_popup"):
+        _, center_col, _ = st.columns([1, 2, 1])
+        with center_col:
+            st.markdown("""
+            <style>
+            @keyframes popIn {
+                from { transform: scale(0.85); opacity: 0; }
+                to   { transform: scale(1);    opacity: 1; }
+            }
+            .success-popup-card {
+                background: linear-gradient(135deg, #1c2128 0%, #21262d 100%);
+                border: 2px solid #3fb950;
+                border-radius: 20px;
+                padding: 2.5rem 2rem 1.5rem 2rem;
+                text-align: center;
+                box-shadow: 0 16px 48px rgba(63, 185, 80, 0.25),
+                            0 0 0 1px rgba(63, 185, 80, 0.1);
+                animation: popIn 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
+                margin: 1.5rem 0 0.5rem 0;
+            }
+            </style>
+            <div class="success-popup-card">
+                <div style="font-size:3.5rem; margin-bottom:0.6rem;">✅</div>
+                <div style="font-size:1.4rem; font-weight:700; color:#3fb950; margin-bottom:0.4rem;">
+                    Analysis Complete!
+                </div>
+                <div style="font-size:0.9rem; color:#8b949e; line-height:1.6;">
+                    Your code has been reviewed by AI.<br>
+                    Scroll down to see the results.
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+            # ✕ Close button — lives inside the same column, fully clickable
+            if st.button("✕  Close", key="close_success_popup", use_container_width=True):
+                st.session_state["show_success_popup"] = False
+                st.rerun()
 
     # ── Display Last Review Result ─────────────────────────────────────────────
     if st.session_state.get("last_review"):
@@ -707,32 +894,93 @@ def page_github_analyzer():
     st.markdown("""<div class="section-header" style="font-size:1.5rem">🐙 GitHub Repository Analyzer</div>""", unsafe_allow_html=True)
     st.markdown("<p style='color:#8b949e'>Paste a GitHub repository URL to analyze all source code files automatically.</p>", unsafe_allow_html=True)
 
-    with st.form("github_form"):
-        repo_url = st.text_input(
-            "GitHub Repository URL",
-            placeholder="https://github.com/owner/repository",
-            help="Only public repositories are supported without a GitHub token."
-        )
-        max_files = st.slider("Maximum files to analyze", min_value=1, max_value=15, value=5,
-                               help="More files = more detailed analysis but takes longer.")
-        submitted = st.form_submit_button("🔍 Analyze Repository", use_container_width=True)
+    # ── Show stored error (after rerun, button is back to normal state) ─────────
+    if st.session_state.get("github_error"):
+        st.error(st.session_state.pop("github_error"))
 
-    if submitted:
+    # ── Input widgets (NOT inside st.form — forms reset state on long submits) ──
+    repo_url = st.text_input(
+        "GitHub Repository URL",
+        placeholder="https://github.com/owner/repository",
+        key="github_repo_input",
+        help="Only public repositories are supported without a GitHub token.",
+    )
+    max_files = st.slider(
+        "Maximum files to analyze", min_value=1, max_value=15, value=5,
+        key="github_max_files",
+        help="More files = more detailed analysis but takes longer.",
+    )
+
+    # Disable the button while a request is in flight
+    analyzing = st.session_state.get("github_analyzing", False)
+
+    btn_clicked = st.button(
+        "🔍 Analyze Repository" if not analyzing else "⏳ Analyzing…",
+        key="btn_github_analyze",
+        use_container_width=True,
+        disabled=analyzing,
+    )
+
+    if btn_clicked:
         if not repo_url.strip():
             st.warning("Please enter a GitHub repository URL.")
         elif not repo_url.startswith("https://github.com/"):
-            st.error("URL must start with https://github.com/")
+            st.error("❌ URL must start with https://github.com/")
         else:
-            with st.spinner(f"🤖 Fetching and analyzing up to {max_files} files from GitHub... This may take a minute."):
-                resp = api_post("/github/analyze", {"repo_url": repo_url, "max_files": max_files}, timeout=300)
+            st.session_state["github_analyzing"] = True
+            st.session_state.pop("github_reviews", None)   # clear old results
+            st.rerun()
 
-            if resp and resp.status_code == 200:
-                reviews = resp.json()
-                st.success(f"✅ Analyzed {len(reviews)} files!")
-                st.session_state["github_reviews"] = reviews
-                st.session_state["github_repo_url"] = repo_url
-            elif resp:
-                st.error(f"Failed: {resp.json().get('detail', 'Unknown error')}")
+    # ── Spinner + API call happen on the rerun where github_analyzing==True ────
+    if st.session_state.get("github_analyzing"):
+        repo = st.session_state.get("github_repo_input", "")
+        n    = st.session_state.get("github_max_files", 5)
+
+        with st.spinner(f"🤖 Fetching and analyzing up to {n} files from GitHub… This may take a minute or two."):
+            resp = api_post("/github/analyze", {"repo_url": repo, "max_files": n}, timeout=300)
+
+        st.session_state["github_analyzing"] = False   # always reset flag
+
+        if resp and resp.status_code == 200:
+            reviews = resp.json()
+            st.session_state["github_reviews"] = reviews
+            st.session_state["github_repo_url"] = repo
+            st.session_state["github_success_popup"] = True
+            st.session_state.pop("github_error", None)
+            st.rerun()
+        elif resp:
+            try:
+                detail = resp.json().get("detail", "Unknown error")
+            except Exception:
+                detail = resp.text or "Unknown error"
+            # Store error + rerun so button resets to normal state
+            st.session_state["github_error"] = f"❌ Analysis failed: {detail}"
+            st.rerun()
+        else:
+            # api_post() already showed its own connection error via st.error()
+            st.session_state["github_error"] = "❌ Cannot reach the backend server. Please make sure it is running on port 8000 and try again."
+            st.rerun()
+
+    # ── Success popup for GitHub ────────────────────────────────────────────────
+    if st.session_state.get("github_success_popup"):
+        reviews_count = len(st.session_state.get("github_reviews", []))
+        _, center_col, _ = st.columns([1, 2, 1])
+        with center_col:
+            st.markdown(f"""
+            <div class="success-popup-card">
+                <div style="font-size:3.5rem; margin-bottom:0.6rem;">✅</div>
+                <div style="font-size:1.4rem; font-weight:700; color:#3fb950; margin-bottom:0.4rem;">
+                    Repository Analyzed!
+                </div>
+                <div style="font-size:0.9rem; color:#8b949e; line-height:1.6;">
+                    <b style="color:#e6edf3;">{reviews_count} file(s)</b> reviewed by AI.<br>
+                    Scroll down to see the results.
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+            if st.button("✕  Close", key="close_github_popup", use_container_width=True):
+                st.session_state["github_success_popup"] = False
+                st.rerun()
 
     # Show GitHub analysis results
     if st.session_state.get("github_reviews"):

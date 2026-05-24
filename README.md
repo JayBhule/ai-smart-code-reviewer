@@ -30,6 +30,8 @@
 | **🐙 GitHub Analyzer** | Paste a GitHub repo URL → analyze all source files |
 | **📥 PDF Export** | Download formatted PDF report with ReportLab |
 | **🔐 Auth** | JWT-based login/signup with bcrypt password hashing |
+| **⚡ Result Caching** | Same code + language always returns identical scores (SHA-256 hash cache) |
+| **💬 Smart Auth Errors** | Clear messages for wrong password, invalid email, rate-limit, duplicate account |
 
 ---
 
@@ -215,6 +217,7 @@ The LLM always returns structured JSON:
 - ✅ **GitHub SSRF protection** — strict regex validation on repo URLs
 - ✅ **Generic auth errors** — prevents user enumeration attacks
 - ✅ **Ownership checks** — users can only access their own reviews
+- ✅ **Result caching** — SHA-256 hash prevents redundant LLM calls, ensures score consistency
 
 ---
 

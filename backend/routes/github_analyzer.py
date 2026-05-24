@@ -22,7 +22,7 @@ router = APIRouter(prefix="/github", tags=["GitHub Analyzer"])
     summary="Analyze a GitHub repository",
     description="Fetch files from a public GitHub repo and run AI review on each file.",
 )
-@limiter.limit("3/minute")  # SECURITY: Lower limit — GitHub + Groq calls are expensive
+@limiter.limit("10/minute")  # SECURITY: Rate limit — GitHub + Groq calls are expensive
 async def analyze_github_repo(
     request: Request,
     body: GitHubAnalyzeRequest,
